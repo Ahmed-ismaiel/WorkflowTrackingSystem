@@ -1,0 +1,351 @@
+-------------------------------------------- 1 CREATE WORKFLOW -----------------------------------------------------------
+
+POST /v1/workflows
+Content-Type: application/json
+
+{
+  "name": "Purchase Approval",
+  "description": "Purchase approval workflow",
+  "steps": [
+    {
+      "stepName": "Submit Request",
+      "assignedTo": "employee",
+      "actionType": "input",
+      "nextStep": "Manager Approval"
+    },
+    {
+      "stepName": "Manager Approval",
+      "assignedTo": "manager",
+      "actionType": "approve_reject",
+      "nextStep": "Finance Approval"
+    },
+    {
+      "stepName": "Finance Approval",
+      "assignedTo": "finance",
+      "actionType": "approve_reject",
+      "nextStep": "Completed",
+      "requiresValidation": true
+    }
+  ]
+}
+```
+
+**Flow  الـ **
+```
+1. HTTP Request → ASP.NET Core Pipeline
+   ↓
+2. Route Matching → WorkflowsController.CreateWorkflow
+   ↓
+3. Model Binding → CreateWorkflowDto
+   ↓
+4. Model Validation → Check [Required], [MaxLength], etc.
+   ↓
+5. Controller → Call _workflowService.CreateWorkflowAsync(dto)
+   ↓
+6. WorkflowService.CreateWorkflowAsync:
+   - ValidateWorkflowSteps(dto.Steps)
+   - Create Workflow entity
+   - _workflowRepository.AddAsync(workflow)
+   - _workflowRepository.SaveChangesAsync() → SQL INSERT
+   - Create WorkflowStep entities
+   - _stepRepository.AddRangeAsync(steps)
+   - _stepRepository.SaveChangesAsync() → SQL INSERT
+   - Return WorkflowResponseDto
+   ↓
+7. Controller → Return 201 Created
+   ↓
+8. JSON Serialization → Response
+
+--------------------------------------------------  IT'S REPONSE -----------------------------------------------
+{
+  "success": true,
+  "message": "Workflow created successfully",
+  "data": {
+    "id": 1,
+    "name": "Purchase Approval",
+    "description": "Purchase approval workflow",
+    "createdAt": "2024-11-14T10:00:00Z",
+    "updatedAt": null,
+    "steps": [
+      {
+        "id": 1,
+        "stepName": "Submit Request",
+        "assignedTo": "employee",
+        "actionType": "input",
+        "nextStep": "Manager Approval",
+        "requiresValidation": false,
+        "stepOrder": 1
+      },
+      {
+        "id": 2,
+        "stepName": "Manager Approval",
+        "assignedTo": "manager",
+        "actionType": "approve_reject",
+        "nextStep": "Finance Approval",
+        "requiresValidation": false,
+        "stepOrder": 2
+      },
+      {
+        "id": 3,
+        "stepName": "Finance Approval",
+        "assignedTo": "finance",
+        "actionType": "approve_reject",
+        "nextStep": "Completed",
+        "requiresValidation": true,
+        "stepOrder": 3
+      }
+    ]
+  },
+  "errors": []
+}
+
+------------------------------------------------------------------------------------------------------------------------
+
+------------------------------------------------------ 2 - Start Process ---------------------------------------------
+
+POST /v1/processes/start
+Content-Type: application/json
+
+{
+  "workflowId": 1,
+  "initiator": "john.doe@company.com"
+}
+```
+
+**Flow:**
+```
+1. ProcessesController.StartProcess
+   ↓
+2. _processService.StartProcessAsync(dto)
+   ↓
+3. ProcessService:
+   - Get Workflow with Steps
+   - Get First Step (StepOrder = 1)
+   - Create Process (Status = Active, CurrentStep = "Submit Request")
+   - SaveChanges → SQL INSERT Process
+   - Create ProcessSteps for ALL WorkflowSteps
+     * First Step → Status = Pending
+     * Other Steps → Status = NotStarted
+   - SaveChanges → SQL INSERT ProcessSteps
+   ↓
+4. Return ProcessResponseDto
+
+
+-----------------------------------------------------IT'S RESPONSE ---------------------------------------------
+
+{
+  "success": true,
+  "message": "Process started successfully",
+  "data": {
+    "id": 1,
+    "workflowId": 1,
+    "workflowName": "Purchase Approval",
+    "initiator": "john.doe@company.com",
+    "status": "Active",
+    "currentStep": "Submit Request",
+    "startedAt": "2024-11-14T10:05:00Z",
+    "completedAt": null,
+    "processSteps": [
+      {
+        "id": 1,
+        "stepName": "Submit Request",
+        "assignedTo": "employee",
+        "status": "Pending",
+        "performedBy": null,
+        "action": null,
+        "executedAt": null,
+        "comments": null,
+        "validationRequired": false,
+        "validationPassed": false,
+        "validationMessage": null
+      },
+      {
+        "id": 2,
+        "stepName": "Manager Approval",
+        "assignedTo": "manager",
+        "status": "NotStarted",
+        ...
+      },
+      {
+        "id": 3,
+        "stepName": "Finance Approval",
+        "assignedTo": "finance",
+        "status": "NotStarted",
+        ...
+      }
+    ]
+  },
+  "errors": []
+}
+
+-------------------------------------------------- 3 Execute First Step ----------------------------------------------
+
+POST /v1/processes/execute
+Content-Type: application/json
+
+{
+  "processId": 1,
+  "stepName": "Submit Request",
+  "performedBy": "john.doe@company.com",
+  "action": "submit",
+  "comments": "Need new laptops"
+}
+```
+
+**Flow:**
+```
+1. ProcessesController.ExecuteStep
+   ↓
+2. _processService.ExecuteStepAsync(dto)
+   ↓
+3. ProcessService.ExecuteStepAsync:
+   - Get Process with Details (Workflow, Steps, ProcessSteps)
+   - Validate: Status = Active ✓
+   - Validate: CurrentStep = "Submit Request" ✓
+   - Get WorkflowStep configuration
+   - Get ProcessStep (Status = Pending)
+   - Check if RequiresValidation → No
+   - Update ProcessStep:
+     * Status = Completed
+     * PerformedBy = "john.doe@company.com"
+     * Action = "submit"
+     * ExecutedAt = Now
+     * Comments = "Need new laptops"
+   - Check NextStep = "Manager Approval"
+   - Update Process: CurrentStep = "Manager Approval"
+   - Update Next ProcessStep: Status = Pending
+   - SaveChanges → SQL UPDATE
+   ↓
+4. Return Updated ProcessResponseDto
+
+
+---------------------------------------------------------IT'S RESPONSE ----------------------------------------------
+
+
+{
+  "success": true,
+  "message": "Step executed successfully",
+  "data": {
+    "id": 1,
+    "workflowId": 1,
+    "workflowName": "Purchase Approval",
+    "initiator": "john.doe@company.com",
+    "status": "Active",
+    "currentStep": "Manager Approval",  // ← تغير
+    "startedAt": "2024-11-14T10:05:00Z",
+    "completedAt": null,
+    "processSteps": [
+      {
+        "id": 1,
+        "stepName": "Submit Request",
+        "status": "Completed",  // ← تغير
+        "performedBy": "john.doe@company.com",
+        "action": "submit",
+        "executedAt": "2024-11-14T10:10:00Z",
+        "comments": "Need new laptops",
+        ...
+      },
+      {
+        "id": 2,
+        "stepName": "Manager Approval",
+        "status": "Pending",  // ← تغير من NotStarted
+        ...
+      },
+      ...
+    ]
+  },
+  "errors": []
+}
+
+-------------------------------------------------Execute Finance Approval (With Validation)-------------------------------
+
+POST /v1/processes/execute
+Content-Type: application/json
+
+{
+  "processId": 1,
+  "stepName": "Finance Approval",
+  "performedBy": "finance@company.com",
+  "action": "approve",
+  "comments": "Budget approved"
+}
+```
+
+**Flow (مع Validation):**
+```
+1. ProcessesController.ExecuteStep
+   ↓
+2. _processService.ExecuteStepAsync(dto)
+   ↓
+3. ProcessService.ExecuteStepAsync:
+   - Get Process with Details
+   - Validate Status and CurrentStep ✓
+   - Get WorkflowStep: RequiresValidation = true
+   - Get ProcessStep
+   ↓
+4. Call _validationService.ValidateStepAsync(...)
+   ↓
+5. ValidationService.ValidateStepAsync:
+   - Get Process with Details
+   - Get WorkflowStep configuration
+   - Check RequiresValidation = true
+   - ValidationEndpoint = null or empty
+   - Call SimulateInternalValidation(...)
+   ↓
+6. SimulateInternalValidation:
+   - StepName contains "Finance"
+   - Random validation: 80% success rate
+   - Return ValidationResultDto
+   ↓
+7. Log Validation to ValidationLogs table
+   ↓
+8. Back to ProcessService:
+   - IF Validation Failed:
+     * Update ProcessStep: Status = ValidationFailed
+     * Update Process: Status = Failed
+     * Throw InvalidOperationException
+   - ELSE Validation Passed:
+     * Update ProcessStep: Status = Completed, ValidationPassed = true
+     * NextStep = "Completed"
+     * Update Process: Status = Completed, CompletedAt = Now
+     * SaveChanges
+   ↓
+9. Return ProcessResponseDto
+
+--------------------------------------------------------RESPONSE ( SUCCESS) -------------------------------------------
+
+{
+  "success": true,
+  "message": "Step executed successfully",
+  "data": {
+    "id": 1,
+    "status": "Completed",  // ← انتهت العملية
+    "currentStep": "Completed",
+    "completedAt": "2024-11-14T10:20:00Z",
+    "processSteps": [
+      ...
+      {
+        "id": 3,
+        "stepName": "Finance Approval",
+        "status": "Completed",
+        "validationRequired": true,
+        "validationPassed": true,  // ← نجح الـ Validation
+        "validationMessage": "Finance validation passed: Budget approved"
+      }
+    ]
+  },
+  "errors": []
+}
+
+-------------------------------------------------------FAILED ---------------------------------------------
+{
+  "success": false,
+  "message": "Validation failed: Insufficient budget",
+  "data": null,
+  "errors": []
+}
+
+
+
+
+
